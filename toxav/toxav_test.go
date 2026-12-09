@@ -75,11 +75,20 @@ func TestCall(t *testing.T) {
 		return gotAudio && gotVideo
 	})
 
+	if err := avA.AudioSetBitRate(fa, 64); err != nil {
+		t.Fatal(err)
+	}
+	if err := avA.VideoSetBitRate(fa, 2000); err != nil {
+		t.Fatal(err)
+	}
 	if err := avA.CallControl(fa, toxav.CallControlCancel); err != nil {
 		t.Fatal(err)
 	}
 	if err := avA.AudioSendFrame(fa, pcm, 1, 48000); err != toxav.ErrSendFrameFriendNotInCall {
 		t.Errorf("sending after hanging up: %v", err)
+	}
+	if err := avA.VideoSetBitRate(fa, 1000); err != toxav.ErrBitRateSetFriendNotInCall {
+		t.Errorf("bit rate after hanging up: %v", err)
 	}
 }
 

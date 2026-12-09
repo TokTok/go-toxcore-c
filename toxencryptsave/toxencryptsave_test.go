@@ -99,3 +99,19 @@ func TestEncryptedProfile(t *testing.T) {
 		t.Errorf("loaded %v, not %v", b.PublicKey(), a.PublicKey())
 	}
 }
+
+func TestErrorText(t *testing.T) {
+	for _, test := range []struct {
+		err  error
+		want string
+	}{
+		{toxencryptsave.ErrKeyDerivationFailed, "toxencryptsave: key derivation: failed"},
+		{toxencryptsave.ErrEncryptionFailed, "toxencryptsave: encryption: failed"},
+		{toxencryptsave.ErrDecryptionFailed, "toxencryptsave: decryption: failed"},
+		{toxencryptsave.ErrGetSaltBadFormat, "toxencryptsave: get salt: bad format"},
+	} {
+		if got := test.err.Error(); got != test.want {
+			t.Errorf("got %q, want %q", got, test.want)
+		}
+	}
+}
