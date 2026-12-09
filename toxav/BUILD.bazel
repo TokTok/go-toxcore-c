@@ -21,7 +21,10 @@ go_library(
 go_test(
     name = "toxav_test",
     size = "large",
-    srcs = ["toxav_test.go"],
+    srcs = [
+        "errors_test.go",
+        "toxav_test.go",
+    ],
     race = "on",
     deps = [
         ":toxav",

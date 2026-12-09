@@ -35,7 +35,14 @@ go_library(
 go_test(
     name = "go_default_test",
     size = "large",
-    srcs = ["tox_test.go"],
+    srcs = [
+        "conference_test.go",
+        "errors_test.go",
+        "file_test.go",
+        "friend_test.go",
+        "group_test.go",
+        "tox_test.go",
+    ],
     race = "on",
     deps = [
         ":go_default_library",

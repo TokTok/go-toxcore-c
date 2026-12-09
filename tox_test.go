@@ -3,6 +3,7 @@ package tox_test
 import (
 	"bytes"
 	"errors"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -128,6 +129,96 @@ func TestErrors(t *testing.T) {
 	}
 }
 
+func TestDefaultOptions(t *testing.T) {
+	want := tox.Options{
+		IPv6Enabled:             true,
+		UDPEnabled:              true,
+		LocalDiscoveryEnabled:   true,
+		DHTAnnouncementsEnabled: true,
+		HolePunchingEnabled:     true,
+	}
+	if got := tox.DefaultOptions(); !reflect.DeepEqual(*got, want) {
+		t.Errorf("got %+v, want %+v", *got, want)
+	}
+}
+
+func TestNewErrors(t *testing.T) {
+	for _, test := range []struct {
+		set  func(*tox.Options)
+		want error
+	}{
+		{func(o *tox.Options) { o.ProxyType = 7 }, tox.ErrNewProxyBadType},
+		{func(o *tox.Options) { o.ProxyType = tox.ProxyTypeSOCKS5 }, tox.ErrNewProxyBadPort},
+		{func(o *tox.Options) {
+			o.ProxyType, o.ProxyHost, o.ProxyPort = tox.ProxyTypeHTTP, "proxy.example", 8080
+			o.ExperimentalDisableDNS = true
+		}, tox.ErrNewProxyBadHost},
+		{func(o *tox.Options) {
+			o.SavedataType, o.SavedataData = tox.SavedataTypeSecretKey, []byte("short")
+		}, tox.ErrNewLoadBadFormat},
+	} {
+		opts := tox.DefaultOptions()
+		test.set(opts)
+		if x, err := tox.New(opts); err != test.want {
+			if err == nil {
+				x.Close()
+			}
+			t.Errorf("%+v: got %v, want %v", opts, err, test.want)
+		}
+	}
+}
+
+func TestSelf(t *testing.T) {
+	opts := tox.DefaultOptions()
+	opts.StartPort, opts.EndPort = 33600, 33699
+	x := toxtest.New(t, opts)
+
+	// The address ends with the nospam and a 2 byte checksum.
+	x.SetNospam(0x12345678)
+	address := x.Address()
+	if x.Nospam() != 0x12345678 || !bytes.Equal(address[len(address)-6:len(address)-2], []byte{0x12, 0x34, 0x56, 0x78}) {
+		t.Errorf("nospam %x in %v", x.Nospam(), address)
+	}
+	x.SetStatus(tox.UserStatusBusy)
+	if x.Status() != tox.UserStatusBusy {
+		t.Errorf("status %v", x.Status())
+	}
+	if port, err := x.UDPPort(); err != nil || port < opts.StartPort || port > opts.EndPort {
+		t.Errorf("UDP port %d, %v", port, err)
+	}
+	if _, err := x.TCPPort(); err != tox.ErrGetPortNotBound {
+		t.Errorf("TCP port: %v", err)
+	}
+	if id, err := tox.ParseDhtID(x.DhtID().String()); err != nil || id != x.DhtID() {
+		t.Errorf("parsed %v, %v", id, err)
+	}
+
+	opts = tox.DefaultOptions()
+	key := x.SecretKey()
+	opts.SavedataType, opts.SavedataData = tox.SavedataTypeSecretKey, key[:]
+	if restored := toxtest.New(t, opts); restored.PublicKey() != x.PublicKey() {
+		t.Errorf("secret key gave %v, not %v", restored.PublicKey(), x.PublicKey())
+	}
+}
+
+func TestSelfConnects(t *testing.T) {
+	t.Parallel()
+	a, b := toxtest.Pair(t)
+	online := map[*tox.Tox]bool{}
+	toxtest.Run(t, []*tox.Tox{a, b}, func(x *tox.Tox, ev tox.Event) bool {
+		if ev, ok := ev.(*tox.EventSelfConnectionStatus); ok {
+			online[x] = ev.ConnectionStatus != tox.ConnectionNone
+		}
+		return online[a] && online[b]
+	})
+}
+
+func TestHashData(t *testing.T) {
+	if h := tox.HashData([]byte("abc")); h.String() != "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD" {
+		t.Errorf("hash %v", h)
+	}
+}
+
 func TestConcurrentUse(t *testing.T) {
 	x := toxtest.New(t, nil)
 	var wg sync.WaitGroup
@@ -160,114 +251,4 @@ func TestClose(t *testing.T) {
 		}
 	}()
 	x.Name()
-}
-
-func TestGroupInvite(t *testing.T) {
-	t.Parallel()
-	a, b, fa, _ := toxtest.Friends(t)
-	ga, err := a.GroupNew(tox.GroupPrivacyStatePrivate, "lounge", "alice")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ga.InviteFriend(fa); err != nil {
-		t.Fatal(err)
-	}
-
-	// Group messages only go to peers we are connected to, so both wait to
-	// see the other join.
-	var gb tox.Group
-	aSeesBob, bSeesAlice := false, false
-	toxtest.Run(t, []*tox.Tox{a, b}, func(x *tox.Tox, ev tox.Event) bool {
-		switch ev := ev.(type) {
-		case *tox.EventGroupInvite:
-			if ev.GroupName != "lounge" {
-				t.Errorf("invited to %q", ev.GroupName)
-			}
-			if gb, err = b.GroupInviteAccept(ev.Friend, ev.InviteData, "bob", ""); err != nil {
-				t.Fatal(err)
-			}
-		case *tox.EventGroupPeerJoin:
-			name, err := ev.Peer.Name()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if x == a {
-				aSeesBob = ev.Peer.Group() == ga && name == "bob"
-			} else {
-				bSeesAlice = ev.Peer.Group() == gb && name == "alice"
-			}
-		}
-		return aSeesBob && bSeesAlice
-	})
-
-	if name, err := gb.Name(); err != nil || name != "lounge" {
-		t.Errorf("group name %q, %v", name, err)
-	}
-	if err := ga.SetTopic("tea"); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := gb.SendMessage(tox.MessageTypeNormal, "hello all"); err != nil {
-		t.Fatal(err)
-	}
-	topic, message := false, false
-	toxtest.Run(t, []*tox.Tox{a, b}, func(x *tox.Tox, ev tox.Event) bool {
-		switch ev := ev.(type) {
-		case *tox.EventGroupTopic:
-			topic = topic || x == b && ev.Peer.Group() == gb && ev.Topic == "tea"
-		case *tox.EventGroupMessage:
-			name, _ := ev.Peer.Name()
-			message = x == a && ev.Peer.Group() == ga && name == "bob" && ev.Message == "hello all"
-		}
-		return topic && message
-	})
-}
-
-func TestConferenceInvite(t *testing.T) {
-	t.Parallel()
-	a, b, fa, _ := toxtest.Friends(t)
-	ca, err := a.ConferenceNew()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := ca.SetTitle("tea time"); err != nil {
-		t.Fatal(err)
-	}
-	if err := ca.Invite(fa); err != nil {
-		t.Fatal(err)
-	}
-
-	var cb tox.Conference
-	toxtest.Run(t, []*tox.Tox{a, b}, func(x *tox.Tox, ev tox.Event) bool {
-		switch ev := ev.(type) {
-		case *tox.EventConferenceInvite:
-			if ev.Type != tox.ConferenceTypeText {
-				t.Errorf("invited to a %v conference", ev.Type)
-			}
-			if cb, err = b.ConferenceJoin(ev.Friend, ev.Cookie); err != nil {
-				t.Fatal(err)
-			}
-		case *tox.EventConferenceConnected:
-			return x == b && ev.Conference == cb
-		}
-		return false
-	})
-
-	if title, err := cb.Title(); err != nil || title != "tea time" {
-		t.Errorf("title %q, %v", title, err)
-	}
-	if id, ok := cb.ID(); !ok {
-		t.Error("joined conference has no ID")
-	} else if found, err := a.ConferenceByID(id); err != nil || found != ca {
-		t.Errorf("conference by ID %v: %v, %v", id, found, err)
-	}
-	if err := cb.SendMessage(tox.MessageTypeNormal, "hi all"); err != nil {
-		t.Fatal(err)
-	}
-	toxtest.Run(t, []*tox.Tox{a, b}, func(x *tox.Tox, ev tox.Event) bool {
-		if ev, ok := ev.(*tox.EventConferenceMessage); ok && x == a {
-			ours, err := ev.Peer.IsOurs()
-			return err == nil && !ours && ev.Peer.Conference() == ca && ev.Message == "hi all"
-		}
-		return false
-	})
 }

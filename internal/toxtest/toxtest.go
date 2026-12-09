@@ -182,3 +182,13 @@ func Friends(t testing.TB) (a, b *tox.Tox, fa, fb tox.Friend) {
 	})
 	return a, b, fa, fb
 }
+
+// Seen holds the names of the events a test has seen.
+type Seen map[string]bool
+
+// Mark records that the thing was seen, if ok.
+func (s Seen) Mark(what string, ok bool) {
+	if ok {
+		s[what] = true
+	}
+}
